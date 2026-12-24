@@ -1,4 +1,4 @@
-const sites=[["huyanghannun","https://huyanghannun.softm.net/"]];
+const sites=[["bunyanghannun","https://softm.github.io/bunyanghannun/"]];
 async function read(url) {
  try {
   const r=await fetch(url,{signal:AbortSignal.timeout(12000),headers:{'User-Agent':'Hannun-service-owner-SEO-check/1.0'}});
@@ -14,7 +14,7 @@ async function inspect([n,url]){
 }
 await Promise.all(Array.from({length:3},async()=>{while(sites.length)await inspect(sites.shift())}));
 
-const targets=[["huyanghannun","https://huyanghannun.softm.net/"]];
+const targets=[["bunyanghannun","https://softm.github.io/bunyanghannun/"]];
 for(const [n,url] of targets){
   const check=async path=>read(url+path+'?verify=rollout1');
   const sitemap=await check('sitemap.xml');
