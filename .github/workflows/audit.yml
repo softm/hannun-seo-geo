@@ -1,0 +1,12 @@
+name: Inspect public Hannun pages
+on:
+  push:
+    branches: [audit/seo-public-20261225]
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: node audit.mjs
