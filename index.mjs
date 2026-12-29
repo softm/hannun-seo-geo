@@ -1,4 +1,4 @@
-import {mkdir,writeFile} from 'node:fs/promises';
+import {mkdir,writeFile,readFile} from 'node:fs/promises';
 import path from 'node:path';
 
 export const esc = value => String(value ?? '').replace(/[&<>"']/g, c => '&#'+c.charCodeAt(0)+';');
@@ -9,6 +9,68 @@ export function link(href,label) {
 export function schema(data) {
   const json = JSON.stringify({'@context':'https://schema.org',...data}).replaceAll('<','\\u003c');
   return '<script type="application/ld+json">'+json+'</script>';
+}
+
+// Validate published HTML, not application query states. Sitemap URLs must be
+// their own canonical; a search/filter URL can intentionally canonicalize home.
+const unescape = value => value.replace(/&#(x[\da-f]+|\d+);|&(amp|quot|apos|lt|gt);/gi, (_, code, name) =>
+  code ? String.fromCodePoint(code[0].toLowerCase()==='x'?parseInt(code.slice(1),16):Number(code)) :
+    ({amp:'&',quot:'"',apos:"'",lt:'<',gt:'>'})[name.toLowerCase()]);
+function attributes(tag) {
+  const result={};
+  for(const m of tag.matchAll(/([^\s=<>/]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g))
+    result[m[1].toLowerCase()]=unescape(m[2]??m[3]??m[4]);
+  return result;
+}
+export function verifyIndexableHtml(html, url) {
+  const clean=html.replace(/<!--[\s\S]*?-->/g,'').replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi,'');
+  const head=clean.match(/<head\b[^>]*>([\s\S]*?)<\/head\s*>/i)?.[1];
+  if(head===undefined) throw Error('Missing HTML head: '+url);
+  const tags=[...head.matchAll(/<(link|meta)\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi)]
+    .map(m=>({tag:m[1].toLowerCase(),...attributes(m[0])}));
+  const canonical=tags.filter(t=>t.tag==='link'&&t.rel?.toLowerCase().split(/\s+/).includes('canonical'));
+  if(canonical.length!==1) throw Error('Expected one canonical: '+url);
+  const target=canonical[0].href;
+  if(!target?.startsWith('https://') || new URL(target).href!==new URL(url).href)
+    throw Error('Canonical mismatch: '+url+' -> '+target);
+  if(tags.some(t=>t.tag==='meta'&&['robots','googlebot','googlebot-news','yeti'].includes(t.name?.toLowerCase())&&
+    /(?:^|[\s,])(?:noindex|none)(?:$|[\s,])/i.test(t.content||''))) throw Error('Noindex sitemap page: '+url);
+  if(tags.some(t=>t.tag==='meta'&&t['http-equiv']?.toLowerCase()==='refresh')) throw Error('Redirecting sitemap page: '+url);
+  return {url:new URL(url).href,canonical:new URL(target).href};
+}
+
+// Static validation only: HTTP redirects, headers and Google's selected
+// canonical still require a separate production/Search Console check.
+export async function verifyStaticSite({out,base,sitemap='sitemap.xml'}) {
+  const root=new URL(base),seenMaps=new Set(),seenPages=new Set();
+  if(root.protocol!=='https:' || root.search || root.hash || !base.endsWith('/')) throw Error('Invalid site base');
+  const localPath=url=>{
+    const u=new URL(url);
+    if(u.origin!==root.origin || !u.pathname.startsWith(root.pathname) || u.search || u.hash || u.username || u.password)
+      throw Error('Non-canonical sitemap URL: '+url);
+    const relative=u.pathname.slice(root.pathname.length);
+    const key=routeKey(relative);
+    return path.join(out,decodeURIComponent(key),!key||key.endsWith('/')?'index.html':'');
+  };
+  async function visit(url){
+    if(seenMaps.has(url)) throw Error('Duplicate or cyclic sitemap: '+url);
+    seenMaps.add(url);
+    const xml=await readFile(localPath(url),'utf8');
+    const locations=[...xml.matchAll(/<loc>\s*([^<]+?)\s*<\/loc>/g)].map(m=>unescape(m[1]));
+    if(!locations.length) throw Error('Empty sitemap: '+url);
+    if(/<sitemapindex\b/.test(xml)){
+      for(const loc of locations) await visit(new URL(loc).href);
+    }else if(/<urlset\b/.test(xml)){
+      for(const loc of locations){
+        const page=new URL(loc).href;
+        if(seenPages.has(page)) throw Error('Duplicate sitemap page: '+page);
+        seenPages.add(page);
+        verifyIndexableHtml(await readFile(localPath(page),'utf8'),page);
+      }
+    }else throw Error('Unsupported sitemap: '+url);
+  }
+  await visit(new URL(sitemap,base).href);
+  return {pages:seenPages.size,sitemaps:seenMaps.size};
 }
 
 // Routes are relative to a service root. Normalize both Korean and percent-encoded input.
@@ -77,7 +139,7 @@ ${[crumb,...extra].map(schema).join('\n')}
     await page(route,title,description,intro+body,parents,[{'@type':'FAQPage',mainEntity}]);
   }
 
-  async function finish({summary,links=[],note='',robots='User-agent: *\nAllow: /',chunkSize=20000}={}) {
+  async function finish({summary,links=[],note='',robots='User-agent: *\nAllow: /',chunkSize=20000,verifyPages=false}={}) {
     if(!urls.size || !Number.isInteger(chunkSize) || chunkSize<1 || chunkSize>20000) throw Error('Invalid sitemap size');
     await mkdir(out,{recursive:true});
     const xml=(tag,items)=>'<?xml version="1.0" encoding="UTF-8"?>\n<'+tag+
@@ -101,6 +163,7 @@ ${[crumb,...extra].map(schema).join('\n')}
       });
       await writeFile(path.join(out,'llms.txt'),['# '+name,'','> '+summary,'',...refs,'',note,''].join('\n'));
     }
+    if(verifyPages) await verifyStaticSite({out,base});
     return {count:urls.size,shards:shards.length};
   }
   return {page,faqPage,list,urlFor,finish};

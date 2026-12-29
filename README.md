@@ -1,10 +1,10 @@
-# @softm/hannun-seo-geo 1.0.0
+# @softm/hannun-seo-geo 1.0.1
 
 Node.js 22 이상에서 정적 페이지와 검색 파일을 생성하는 독립 패키지입니다. 지도 SDK와 런타임 의존성이 없습니다.
 
 ## 다른 한눈 서비스에 설치
 
-이 디렉터리에서 `npm test && npm pack`을 실행하고 소비 서비스에서 `npm install --save-dev /path/to/softm-hannun-seo-geo-1.0.0.tgz`로 버전을 고정합니다. 자동 빌드에서는 패키지를 프로젝트의 vendor 디렉터리에 두고 상대 경로로 설치합니다.
+이 디렉터리에서 `npm test && npm pack`을 실행하고 소비 서비스에서 `npm install --save-dev /path/to/softm-hannun-seo-geo-1.0.1.tgz`로 버전을 고정합니다. 자동 빌드에서는 패키지를 프로젝트의 vendor 디렉터리에 두고 상대 경로로 설치합니다.
 
 ```js
 import { createSite, groupRegions, esc } from '@softm/hannun-seo-geo';
@@ -28,3 +28,13 @@ await site.finish({summary:'공원 검색 서비스',links:[['region/','지역 �
 - page의 본문과 footer는 신뢰하는 템플릿 HTML입니다. 외부 값은 esc와 link로 처리합니다. 부모 경로 배열과 추가 JSON-LD 배열은 page의 5번째와 6번째 인수입니다.
 - finish는 기본 2만 URL씩 분할합니다. 루트가 아닌 서비스는 호스트 관리자에게 사이트맵을 등록합니다. 기존 robots 정책은 robots 옵션으로 전달하거나 false로 보존합니다. llms.txt는 선택적 안내 문서입니다.
 - 게시 전 신규 페이지, canonical, 사이트맵 URL과 실제 표시 내용을 대조합니다. 롤백은 소비 프로젝트의 패키지 버전과 연결 코드를 함께 복원합니다.
+
+## 1.0.1: 색인 가능성 회귀 검사
+
+`await site.finish({verifyPages:true})`는 기존 HTML과 생성한 모든 페이지를 검사합니다. 기존 API는 유지하며, 1.0.0 소비자는 옵션을 켜기 전과 동일하게 동작합니다.
+
+기존 사이트맵을 유지하는 서비스도 `await verifyStaticSite({out:'.',base:'https://example.org/'})`로 검사할 수 있습니다. 파일 누락, 다른 canonical, 중복 canonical, noindex/none, meta refresh, 쿼리·외부 주소, 중복 페이지와 순환 사이트맵을 실패 처리합니다. 한글 경로, 디렉터리 index.html, 파일형 페이지 및 분할 사이트맵을 지원합니다. `verifyIndexableHtml(html,url)`은 HTML 한 개의 대표 주소와 색인 지시만 검사합니다.
+
+이 검사는 정적 빌드 검증입니다. robots.txt 규칙, HTTP 리디렉션·X-Robots-Tag, JavaScript 이동 및 Google이 선택한 canonical은 운영 응답과 Search Console에서 따로 확인해야 합니다. 검색·필터 쿼리 URL이 홈페이지를 canonical로 지정하는 것은 의도된 대체 페이지일 수 있으므로 해당 URL을 사이트맵에 넣거나 일괄 noindex/리디렉션으로 변경하지 않습니다.
+
+12월 28일 알림 대조 결과: 충전한눈 대체 페이지 42개는 검색·충전소 선택 URL이고, 돌봄한눈 리디렉션 1개는 현재 200 응답과 정상 목록을 확인했습니다. 이번 패치는 알림 자체의 원인 수정이 아니라 기존 HTML 검사 누락을 보완합니다. Google 색인 생성은 보장하지 않습니다.
