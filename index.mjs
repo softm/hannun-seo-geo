@@ -38,7 +38,7 @@ export function verifyIndexableHtml(html, url) {
   // Google also honors robots meta in the body. Keep canonical restricted to
   // the head, but never publish a sitemap page with an active body noindex.
   if(readTags(clean).some(t=>t.tag==='meta'&&['robots','googlebot','googlebot-news','yeti'].includes(t.name?.toLowerCase())&&
-    /(?:^|[\s,])(?:noindex|none)(?:$|[\s,])/i.test(t.content||''))) throw Error('Noindex sitemap page: '+url);
+    googleWebNoindex(t.content||''))) throw Error('Noindex sitemap page: '+url);
   if(readTags(clean).some(t=>t.tag==='meta'&&t['http-equiv']?.toLowerCase()==='refresh')) throw Error('Redirecting sitemap page: '+url);
   return {url:new URL(url).href,canonical:new URL(target).href};
 }
@@ -46,15 +46,21 @@ export function verifyIndexableHtml(html, url) {
 // HTTP checks are explicitly opt-in and only for canonical sitemap pages.
 // Search/filter states and intentional aliases must not be passed to this API.
 function googleWebNoindex(value) {
-  let agent='*';
   const directives=new Set(['max-snippet','max-image-preview','max-video-preview','unavailable_after']);
   for(let token of value.split(',')) {
     token=token.trim();
     const scoped=token.match(/^([a-z*][a-z\d_-]*):\s*(.*)$/i);
-    if(scoped&&!directives.has(scoped[1].toLowerCase())) {
-      agent=scoped[1].toLowerCase(); token=scoped[2];
+    if(scoped) {
+      const name=scoped[1].toLowerCase();
+      // A named directive's value (e.g. max-image-preview: none) is not noindex.
+      if(directives.has(name)) continue;
+      if(!['*','googlebot'].includes(name)) continue;
+      token=scoped[2];
+      if(/^[a-z][a-z\d_-]*:/i.test(token)) continue;
     }
-    if(['*','googlebot'].includes(agent)&&/(?:^|\s)(?:noindex|none)(?:$|\s)/i.test(token)) return true;
+    // Fetch combines repeated header lines. An unscoped comma-separated rule
+    // may be a new global header, so never inherit another crawler's scope.
+    if(/(?:^|\s)(?:noindex|none)(?:$|\s)/i.test(token)) return true;
   }
   return false;
 }

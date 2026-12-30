@@ -65,3 +65,16 @@ test('query/alias policy violations and invalid timeouts fail before any network
 test('network failures remain failures, not successful indexing claims',async()=>{
  await assert.rejects(verifyPublishedPage(url,{fetcher:async()=>{throw Error('network unavailable')}}),/network unavailable/);
 });
+
+test('named robots directive values never become standalone noindex rules',async()=>{
+ for(const value of ['max-image-preview: none','max-image-preview:none','googlebot: max-image-preview: none',
+  'max-snippet: 0, max-image-preview: none'])
+  assert.equal((await run(fixture({'X-Robots-Tag':value}))).status,200);
+ await assert.rejects(run(fixture({'X-Robots-Tag':'max-image-preview: none, noindex'})),/HTTP noindex/);
+});
+test('combined repeated headers cannot conceal a global indexing prohibition',async()=>{
+ const headers=new Headers([['content-type','text/html'],['X-Robots-Tag','bingbot: nofollow'],['X-Robots-Tag','noindex']]);
+ await assert.rejects(run(new Response(html,{headers})),/HTTP noindex/);
+ for(const value of ['bingbot: nofollow, none','googlebot-image: nofollow, noindex'])
+  await assert.rejects(run(fixture({'X-Robots-Tag':value})),/HTTP noindex/);
+});
