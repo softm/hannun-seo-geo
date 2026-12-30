@@ -23,20 +23,143 @@ function attributes(tag) {
   return result;
 }
 export function verifyIndexableHtml(html, url) {
-  const clean=html.replace(/<!--[\s\S]*?-->/g,'').replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi,'');
+  const clean=html.replace(/<!--[\s\S]*?-->/g,'')
+    .replace(/<(script|style|textarea|title)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,'');
   const head=clean.match(/<head\b[^>]*>([\s\S]*?)<\/head\s*>/i)?.[1];
   if(head===undefined) throw Error('Missing HTML head: '+url);
-  const tags=[...head.matchAll(/<(link|meta)\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi)]
+  const readTags=section=>[...section.matchAll(/<(link|meta)\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi)]
     .map(m=>({tag:m[1].toLowerCase(),...attributes(m[0])}));
+  const tags=readTags(head);
   const canonical=tags.filter(t=>t.tag==='link'&&t.rel?.toLowerCase().split(/\s+/).includes('canonical'));
   if(canonical.length!==1) throw Error('Expected one canonical: '+url);
   const target=canonical[0].href;
   if(!target?.startsWith('https://') || new URL(target).href!==new URL(url).href)
     throw Error('Canonical mismatch: '+url+' -> '+target);
-  if(tags.some(t=>t.tag==='meta'&&['robots','googlebot','googlebot-news','yeti'].includes(t.name?.toLowerCase())&&
+  // Google also honors robots meta in the body. Keep canonical restricted to
+  // the head, but never publish a sitemap page with an active body noindex.
+  if(readTags(clean).some(t=>t.tag==='meta'&&['robots','googlebot','googlebot-news','yeti'].includes(t.name?.toLowerCase())&&
     /(?:^|[\s,])(?:noindex|none)(?:$|[\s,])/i.test(t.content||''))) throw Error('Noindex sitemap page: '+url);
-  if(tags.some(t=>t.tag==='meta'&&t['http-equiv']?.toLowerCase()==='refresh')) throw Error('Redirecting sitemap page: '+url);
+  if(readTags(clean).some(t=>t.tag==='meta'&&t['http-equiv']?.toLowerCase()==='refresh')) throw Error('Redirecting sitemap page: '+url);
   return {url:new URL(url).href,canonical:new URL(target).href};
+}
+
+// HTTP checks are explicitly opt-in and only for canonical sitemap pages.
+// Search/filter states and intentional aliases must not be passed to this API.
+function googleWebNoindex(value) {
+  let agent='*';
+  const directives=new Set(['max-snippet','max-image-preview','max-video-preview','unavailable_after']);
+  for(let token of value.split(',')) {
+    token=token.trim();
+    const scoped=token.match(/^([a-z*][a-z\d_-]*):\s*(.*)$/i);
+    if(scoped&&!directives.has(scoped[1].toLowerCase())) {
+      agent=scoped[1].toLowerCase(); token=scoped[2];
+    }
+    if(['*','googlebot'].includes(agent)&&/(?:^|\s)(?:noindex|none)(?:$|\s)/i.test(token)) return true;
+  }
+  return false;
+}
+
+export async function verifyPublishedPage(url, {fetcher=fetch,timeoutMs=10000}={}) {
+  const target=new URL(url);
+  if(target.protocol!=='https:'||target.username||target.password||target.search||target.hash)
+    throw Error('Expected canonical HTTPS sitemap URL: '+url);
+  if(!Number.isInteger(timeoutMs)||timeoutMs<1||timeoutMs>120000) throw Error('Invalid HTTP timeout');
+  const response=await fetcher(target.href, {redirect:'manual',signal:AbortSignal.timeout(timeoutMs)});
+  try {
+    if(response.status!==200||response.redirected||(response.url&&new URL(response.url).href!==target.href))
+      throw Error('Non-canonical HTTP response: '+url+' (HTTP '+response.status+')');
+    if(!/^text\/html(?:\s*;|\s*$)/i.test(response.headers.get('content-type')||''))
+      throw Error('Expected HTML response: '+url);
+    if(googleWebNoindex(response.headers.get('x-robots-tag')||''))
+      throw Error('HTTP noindex sitemap page: '+url);
+    if(response.headers.has('refresh')) throw Error('HTTP refresh sitemap page: '+url);
+    // A conflicting canonical in HTTP Link is also a conflicting signal, even
+    // when the HTML canonical is correct. Do not fetch the header's target.
+    const links=response.headers.get('link')||'';
+    for(const match of links.matchAll(/<([^>]*)>((?:[^"<]|"[^"]*")*)(?=,\s*<|$)/g)) {
+      const rel=match[2].match(/;\s*rel\s*=\s*(?:"([^"]*)"|([^\s;,]+))/i);
+      if((rel?.[1]??rel?.[2]??'').toLowerCase().split(/\s+/).includes('canonical')&&
+        new URL(match[1],target).href!==target.href) throw Error('HTTP canonical mismatch: '+url);
+    }
+    return {...verifyIndexableHtml(await response.text(),target.href),status:response.status};
+  } finally {
+    if(!response.bodyUsed) await response.body?.cancel();
+  }
+}
+
+
+// Shared parser for generated XML and published XML, including CDATA locations.
+function readSitemap(xml) {
+  const clean=xml.replace(/<!--[\s\S]*?-->/g,'');
+  const kind=clean.match(/<(sitemapindex|urlset)\b/)?.[1];
+  if(!kind) throw Error('Unsupported sitemap');
+  const entries=[...clean.matchAll(/<loc\b[^>]*>([\s\S]*?)<\/loc\s*>/g)];
+  const locations=entries.map(([,raw])=>{
+    const value=raw.trim();
+    const cdata=value.match(/^<!\[CDATA\[([\s\S]*?)\]\]>$/);
+    if(!cdata&&value.includes('<')) throw Error('Invalid sitemap location');
+    return cdata?cdata[1].trim():unescape(value);
+  });
+  if(!locations.length||locations.some(v=>!v)) throw Error('Empty sitemap');
+  if((clean.match(/<loc\b/g)||[]).length!==entries.length) throw Error('Malformed sitemap location');
+  return {kind,locations};
+}
+
+// Explicit production audit: same-origin sitemap traversal and bounded GETs.
+// Errors contain a report so CI can retain every failed URL without hiding failures.
+export async function verifyPublishedSite({base,sitemap='sitemap.xml',fetcher=fetch,
+  timeoutMs=10000,concurrency=4,maxPages=10000,maxSitemaps=100}={}) {
+  const root=new URL(base);
+  if(root.protocol!=='https:'||root.username||root.password||root.search||root.hash||!root.pathname.endsWith('/'))
+    throw Error('Invalid site base');
+  for(const [name,value,limit] of [['timeout',timeoutMs,120000],['concurrency',concurrency,8],['maxPages',maxPages,50000],['maxSitemaps',maxSitemaps,1000]])
+    if(!Number.isInteger(value)||value<1||value>limit) throw Error('Invalid '+name);
+  const checked=value=>{
+    const url=new URL(value);
+    if(url.origin!==root.origin||!url.pathname.startsWith(root.pathname)||url.username||url.password||url.search||url.hash)
+      throw Error('Non-canonical sitemap URL: '+value);
+    return url.href;
+  };
+  const maps=new Set(),pages=new Set();
+  async function visit(value) {
+    const url=checked(value);
+    if(maps.has(url)) throw Error('Duplicate or cyclic sitemap: '+url);
+    if(maps.size>=maxSitemaps) throw Error('Sitemap limit exceeded');
+    maps.add(url);
+    const response=await fetcher(url,{redirect:'manual',signal:AbortSignal.timeout(timeoutMs)});
+    let xml;
+    try {
+      if(response.status!==200||response.redirected||(response.url&&new URL(response.url).href!==url))
+        throw Error('Non-canonical sitemap HTTP response: '+url+' (HTTP '+response.status+')');
+      if(!/^(?:application|text)\/xml(?:\s*;|\s*$)/i.test(response.headers.get('content-type')||''))
+        throw Error('Expected XML sitemap: '+url);
+      xml=await response.text();
+    } finally { if(!response.bodyUsed) await response.body?.cancel(); }
+    const {kind,locations}=readSitemap(xml);
+    for(const location of locations) {
+      const target=checked(location);
+      if(kind==='sitemapindex') await visit(target);
+      else {
+        if(pages.has(target)) throw Error('Duplicate sitemap page: '+target);
+        if(pages.size>=maxPages) throw Error('Sitemap page limit exceeded');
+        pages.add(target);
+      }
+    }
+  }
+  await visit(new URL(sitemap,root).href);
+  const urls=[...pages],failures=[];
+  let next=0,passed=0;
+  await Promise.all(Array.from({length:Math.min(concurrency,urls.length)},async()=>{
+    while(next<urls.length) {
+      const url=urls[next++];
+      try { await verifyPublishedPage(url,{fetcher,timeoutMs}); passed++; }
+      catch(error) { failures.push({url,error:error.message}); }
+    }
+  }));
+  const report={base:root.href,pages:urls.length,sitemaps:maps.size,passed,failed:failures.length,
+    failures:failures.sort((a,b)=>a.url.localeCompare(b.url))};
+  if(failures.length) throw Object.assign(Error('Published SEO validation failed: '+failures.length+' URLs'),{report});
+  return report;
 }
 
 // Static validation only: HTTP redirects, headers and Google's selected
@@ -56,7 +179,7 @@ export async function verifyStaticSite({out,base,sitemap='sitemap.xml'}) {
     if(seenMaps.has(url)) throw Error('Duplicate or cyclic sitemap: '+url);
     seenMaps.add(url);
     const xml=await readFile(localPath(url),'utf8');
-    const locations=[...xml.matchAll(/<loc>\s*([^<]+?)\s*<\/loc>/g)].map(m=>unescape(m[1]));
+    const {locations}=readSitemap(xml);
     if(!locations.length) throw Error('Empty sitemap: '+url);
     if(/<sitemapindex\b/.test(xml)){
       for(const loc of locations) await visit(new URL(loc).href);
