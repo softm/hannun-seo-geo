@@ -103,3 +103,12 @@ test('static sitemap validates CDATA pages instead of silently skipping them',as
   await writeFile(join(out,'sitemap.xml'),`<urlset><url><loc><![CDATA[${base}]]></loc></url></urlset>`);
   await assert.rejects(verifyStaticSite({out,base}),/Noindex/);
 });
+
+test('HTML robots preview values do not block indexing but standalone none does',()=>{
+ const url='https://example.org/';
+ const html=value=>`<head><link rel="canonical" href="${url}"><meta name="robots" content="${value}"></head>`;
+ for(const value of ['max-image-preview: none','max-image-preview:none','max-snippet: 0, max-image-preview: none'])
+  assert.doesNotThrow(()=>verifyIndexableHtml(html(value),url));
+ for(const value of ['max-image-preview: none, noindex','none','max-snippet: 0, none'])
+  assert.throws(()=>verifyIndexableHtml(html(value),url),/Noindex/);
+});

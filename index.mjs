@@ -38,7 +38,7 @@ export function verifyIndexableHtml(html, url) {
   // Google also honors robots meta in the body. Keep canonical restricted to
   // the head, but never publish a sitemap page with an active body noindex.
   if(readTags(clean).some(t=>t.tag==='meta'&&['robots','googlebot','googlebot-news','yeti'].includes(t.name?.toLowerCase())&&
-    /(?:^|[\s,])(?:noindex|none)(?:$|[\s,])/i.test(t.content||''))) throw Error('Noindex sitemap page: '+url);
+    googleWebNoindex(t.content||''))) throw Error('Noindex sitemap page: '+url);
   if(readTags(clean).some(t=>t.tag==='meta'&&t['http-equiv']?.toLowerCase()==='refresh')) throw Error('Redirecting sitemap page: '+url);
   return {url:new URL(url).href,canonical:new URL(target).href};
 }
