@@ -55,3 +55,7 @@ await verifyPublishedPage('https://example.org/region/');
 `verifyPublishedSite({base, concurrency:4, timeoutMs:10000})`는 운영 sitemap.xml과 하위 사이트맵을 읽고 모든 정규 URL을 검사합니다. 같은 HTTPS origin/서비스 경로만 허용하고, CDATA loc·중복·순환·빈 사이트맵도 검증합니다. 최대 100개 사이트맵과 10,000개 페이지, 동시 4개 요청이 기본값이며 자동 재시도하지 않습니다. 실패 시 예외의 `report`에 실패 URL을 보존합니다. 일반 빌드·정적 검사에는 네트워크를 추가하지 않습니다.
 
 소비 서비스는 1.0.2의 커밋과 index.mjs SHA-256을 함께 고정하고 PR의 운영 기준 검사와 배포 성공 이후 검사에 명시적으로 연결합니다. 기존 API는 유지합니다. 롤백은 소비 서비스 pin·체크섬·검사 연결을 함께 이전 커밋으로 되돌리는 PR로 진행합니다. 이 검사는 Google의 실제 색인 생성 성공을 뜻하지 않습니다.
+
+## 1.0.3: HTTP robots 헤더 경계
+
+`max-image-preview: none`은 이미지 미리보기 제한이므로 색인 차단으로 판정하지 않습니다. Fetch가 반복 헤더를 합치면 개별 헤더의 crawler scope를 복원할 수 없으므로, 쉼표 뒤 독립적인 noindex/none은 전역 제한일 가능성을 보수적으로 실패 처리합니다. 다른 crawler 전용 `bingbot: noindex`는 통과하지만 `bingbot: nofollow, noindex`처럼 결합이 모호한 값은 통과로 인증하지 않습니다. 일반 API와 응답 형식은 1.0.2와 동일합니다.
