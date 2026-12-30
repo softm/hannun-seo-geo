@@ -84,3 +84,22 @@ test('sitemap validation rejects aliases, query URLs, duplicates and foreign URL
   await writeFile(join(out,'sitemap.xml'),`<sitemapindex><sitemap><loc>${base}sitemap.xml</loc></sitemap></sitemapindex>`);
   await assert.rejects(verifyStaticSite({out,base}),/cyclic/);
 });
+
+test('body robots directives are enforced; markup examples in raw-text elements are ignored',()=>{
+  const url='https://example.org/region/';
+  const head=`<head><link rel="canonical" href="${url}"></head>`;
+  for(const tag of ['<meta name="robots" content="noindex">','<meta content="none" name="googlebot">'])
+    assert.throws(()=>verifyIndexableHtml(head+'<body>'+tag+'</body>',url),/Noindex/);
+  for(const tag of ['script','style','textarea','title'])
+    assert.doesNotThrow(()=>verifyIndexableHtml(head+`<body><${tag}><meta name="robots" content="noindex"></${tag}></body>`,url));
+  assert.doesNotThrow(()=>verifyIndexableHtml(head+'<body><!-- <meta name="robots" content="noindex"> --></body>',url));
+});
+
+test('static sitemap validates CDATA pages instead of silently skipping them',async(t)=>{
+  const out=await mkdtemp(join(tmpdir(),'seo-cdata-'));
+  t.after(()=>rm(out,{recursive:true,force:true}));
+  const base='https://example.org/';
+  await writeFile(join(out,'index.html'),`<head><link rel="canonical" href="${base}"></head><body><meta name="robots" content="noindex"></body>`);
+  await writeFile(join(out,'sitemap.xml'),`<urlset><url><loc><![CDATA[${base}]]></loc></url></urlset>`);
+  await assert.rejects(verifyStaticSite({out,base}),/Noindex/);
+});
